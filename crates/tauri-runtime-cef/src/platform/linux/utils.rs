@@ -69,6 +69,46 @@ pub(super) fn with_x11<R>(default: R, f: impl FnOnce(&xlib::Xlib, *mut xlib::Dis
   })
 }
 
+/// Have the runtime's own connection receive `xid`'s FocusIn and FocusOut, for
+/// [`take_focus_changes`]. Selecting them doesn't touch winit's selection on it.
+pub(super) fn select_focus_events(xid: c_ulong) {
+  with_x11((), |xlib, display| unsafe {
+    (xlib.XSelectInput)(display, xid, xlib::FocusChangeMask);
+  });
+}
+
+/// The focus changes since the last call of the windows passed to
+/// [`select_focus_events`], oldest first, as `(xid, focused)`.
+///
+/// Read as GTK reads them: the X focus moving between a window and its own
+/// children (`NotifyInferior`) is no change for the window, nor is focus that
+/// only follows the pointer, nor an event sent while a grab is active.
+pub(super) fn take_focus_changes() -> Vec<(c_ulong, bool)> {
+  with_x11(Vec::new(), |xlib, display| unsafe {
+    let mut changes = Vec::new();
+    while (xlib.XPending)(display) > 0 {
+      let mut event: xlib::XEvent = std::mem::zeroed();
+      (xlib.XNextEvent)(display, &mut event);
+      let kind = event.get_type();
+      if kind != xlib::FocusIn && kind != xlib::FocusOut {
+        continue;
+      }
+      let focus = event.focus_change;
+      let counts = matches!(
+        focus.detail,
+        xlib::NotifyAncestor
+          | xlib::NotifyVirtual
+          | xlib::NotifyNonlinear
+          | xlib::NotifyNonlinearVirtual
+      );
+      if counts && focus.mode != xlib::NotifyWhileGrabbed {
+        changes.push((focus.window, kind == xlib::FocusIn));
+      }
+    }
+    changes
+  })
+}
+
 pub(super) fn atom(xlib: &xlib::Xlib, display: *mut xlib::Display, name: &str) -> c_ulong {
   let cname = CString::new(name).unwrap();
   unsafe { (xlib.XInternAtom)(display, cname.as_ptr(), 0) }
@@ -151,4 +191,45 @@ pub(super) fn set_wm_state(xid: c_ulong, add: bool, atom1: &str, atom2: Option<&
       );
     }
   });
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  #[ignore = "needs an X server without a window manager, such as `Xvfb :99` with `DISPLAY=:99`"]
+  fn focus_moving_between_a_window_and_its_child_is_no_change() {
+    let (parent, child, other) = with_x11(None, |xlib, display| unsafe {
+      let root = (xlib.XDefaultRootWindow)(display);
+      let parent = (xlib.XCreateSimpleWindow)(display, root, 0, 0, 10, 10, 0, 0, 0);
+      let child = (xlib.XCreateSimpleWindow)(display, parent, 0, 0, 10, 10, 0, 0, 0);
+      let other = (xlib.XCreateSimpleWindow)(display, root, 20, 0, 10, 10, 0, 0, 0);
+      for window in [parent, child, other] {
+        (xlib.XMapWindow)(display, window);
+      }
+      (xlib.XSync)(display, 0);
+      Some((parent, child, other))
+    })
+    .expect("X display");
+    select_focus_events(parent);
+    let focus = |window| {
+      with_x11((), |xlib, display| unsafe {
+        (xlib.XSetInputFocus)(display, window, xlib::RevertToParent, xlib::CurrentTime);
+        (xlib.XSync)(display, 0);
+      })
+    };
+
+    focus(parent); // the window is activated
+    focus(child); // it hands the focus to the browser's window
+    focus(parent); // a click-to-focus window manager refocuses it
+    focus(child);
+    focus(other); // the user leaves it from the browser's window
+
+    assert_eq!(
+      take_focus_changes(),
+      vec![(parent, true), (parent, false)],
+      "only entering and leaving the window count"
+    );
+  }
 }
