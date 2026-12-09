@@ -9,7 +9,10 @@ use tauri_utils::config::Color;
 
 use crate::window::AppWindow;
 
-use super::{taskbar, utils::set_wm_state};
+use super::{
+  taskbar,
+  utils::{select_focus_events, set_wm_state, take_focus_changes},
+};
 
 impl AppWindow {
   pub(crate) fn raw_cef_handle(&self) -> cef::sys::cef_window_handle_t {
@@ -26,6 +29,26 @@ impl AppWindow {
       RawWindowHandle::Xcb(handle) => handle.window.get() as c_ulong,
       other => panic!("expected X11 window handle, got {other:?}"),
     }
+  }
+
+  /// Start tracking the toplevel's focus from its own X events, see
+  /// [`AppWindow::take_focus_changes`].
+  pub(crate) fn select_focus_events(&self) {
+    select_focus_events(self.xid());
+  }
+
+  /// Focus changes of the toplevels passed to [`AppWindow::select_focus_events`],
+  /// as `(xid, focused)`.
+  ///
+  /// winit can't be asked: it takes the X focus moving into the browser's own
+  /// window ([`AppWebview::focus_native`], on every activation) for the toplevel
+  /// losing it. It then reports a window manager's click-to-focus inside an
+  /// active window as the window getting focus back, and never reports the
+  /// toplevel really losing it.
+  ///
+  /// [`AppWebview::focus_native`]: crate::webview::AppWebview::focus_native
+  pub(crate) fn take_focus_changes() -> Vec<(c_ulong, bool)> {
+    take_focus_changes()
   }
 
   pub(crate) fn raise_native(&self) {

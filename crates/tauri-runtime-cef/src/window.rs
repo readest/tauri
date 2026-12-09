@@ -405,6 +405,15 @@ pub(crate) struct AppWindow {
   /// [`WinitCefApp::apply_pending_activations`]. `None` once it has been
   /// raised or given up on.
   pub(crate) pending_activation: Option<Instant>,
+  /// The focus last reported for this window, from its X focus events.
+  #[cfg(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+  ))]
+  pub(crate) has_focus: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -545,6 +554,14 @@ impl<T: UserEvent> WinitCefApp<T> {
       children: Vec::new(),
       listeners: Default::default(),
       pending_activation,
+      #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+      ))]
+      has_focus: false,
     };
 
     #[cfg(target_os = "macos")]
@@ -565,6 +582,7 @@ impl<T: UserEvent> WinitCefApp<T> {
     {
       appwindow.set_visible_on_all_workspaces(appwindow.attrs.visible_on_all_workspaces);
       appwindow.set_skip_taskbar(appwindow.attrs.skip_taskbar);
+      appwindow.select_focus_events();
     }
 
     #[cfg(windows)]
@@ -678,7 +696,24 @@ impl<T: UserEvent> WinitCefApp<T> {
       WindowMessage::IsFullscreen(tx) => _ = tx.send(Ok(window.fullscreen().is_some())),
       WindowMessage::IsMinimized(tx) => _ = tx.send(Ok(window.is_minimized().unwrap_or(false))),
       WindowMessage::IsMaximized(tx) => _ = tx.send(Ok(window.is_maximized())),
+      #[cfg(not(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+      )))]
       WindowMessage::IsFocused(tx) => _ = tx.send(Ok(window.has_focus())),
+      // winit takes the browser's own window holding the focus for the window
+      // not having it.
+      #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+      ))]
+      WindowMessage::IsFocused(tx) => _ = tx.send(Ok(appwindow.has_focus)),
       WindowMessage::IsDecorated(tx) => _ = tx.send(Ok(window.is_decorated())),
       WindowMessage::IsResizable(tx) => _ = tx.send(Ok(window.is_resizable())),
       WindowMessage::IsMaximizable(tx) => {

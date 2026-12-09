@@ -1994,6 +1994,34 @@ impl<T: UserEvent> WinitCefApp<T> {
     }
   }
 
+  /// Report the focus changes [`AppWindow::take_focus_changes`] read since the
+  /// last call; on Linux winit's `Focused` events only hand the X focus to the
+  /// browser. The X server sends these events with winit's for the same change,
+  /// which wake the loop. One that arrives a moment after them is read on the
+  /// next wake, which the browser's own focus change brings.
+  #[cfg(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+  ))]
+  fn apply_focus_changes(&mut self) {
+    for (xid, focused) in AppWindow::take_focus_changes() {
+      let Some((&window_id, appwindow)) = self
+        .state
+        .windows
+        .iter_mut()
+        .find(|(_, appwindow)| appwindow.xid() == xid)
+      else {
+        continue;
+      };
+      if std::mem::replace(&mut appwindow.has_focus, focused) != focused {
+        self.emit_window_event(window_id, WindowEvent::Focused(focused));
+      }
+    }
+  }
+
   /// Service the default GLib main context so the external message pump's GLib
   /// source (and any GTK work CEF schedules) gets dispatched, then arm winit to
   /// wake when the next GLib pump deadline is due. Windows/macOS need no
@@ -2051,7 +2079,10 @@ impl<T: UserEvent> ApplicationHandler for WinitCefApp<T> {
       target_os = "netbsd",
       target_os = "openbsd"
     ))]
-    self.service_glib(event_loop);
+    {
+      self.apply_focus_changes();
+      self.service_glib(event_loop);
+    }
     self.run_callback(RunEvent::MainEventsCleared);
   }
 
@@ -2113,6 +2144,15 @@ impl<T: UserEvent> ApplicationHandler for WinitCefApp<T> {
         if focused && let Some(child) = appwindow.children.first() {
           child.focus_native(appwindow);
         }
+        // On Linux the window's focus is reported from its toplevel's own X
+        // events instead, see `apply_focus_changes`.
+        #[cfg(not(any(
+          target_os = "linux",
+          target_os = "dragonfly",
+          target_os = "freebsd",
+          target_os = "netbsd",
+          target_os = "openbsd"
+        )))]
         self.emit_window_event(window_id, WindowEvent::Focused(focused));
       }
       WinitWindowEvent::ThemeChanged(theme) => {
