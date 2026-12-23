@@ -845,4 +845,86 @@ mod tests {
       "the page load handler blocked on the plugin store"
     );
   }
+
+  #[test]
+  fn navigation_does_not_wait_for_a_plugin_command() {
+    use crate::{
+      ipc::{CallbackFn, Invoke, InvokeBody, InvokeMessage, InvokeResolver},
+      plugin::{Builder, TauriPlugin},
+      runtime::webview::WebviewAttributes,
+      test::{mock_app, MockRuntime},
+      WebviewWindowBuilder,
+    };
+    use std::{
+      sync::{mpsc::channel, Arc, Mutex},
+      time::Duration,
+    };
+
+    let app = mock_app();
+    let pending = PendingWebview::new(WebviewAttributes::new(Default::default()), "main").unwrap();
+    let mut pending = app
+      .manager()
+      .webview
+      .prepare_webview(&app, pending, "main")
+      .unwrap();
+    let on_navigation = pending.navigation_handler.take().unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+      .build()
+      .unwrap();
+
+    // A command that waits for the main thread, as mobile `run_mobile_plugin`
+    // does, while the main thread runs the navigation handler.
+    let (started_tx, started) = channel();
+    let (answer_tx, answer) = channel();
+    let answer = Mutex::new(answer);
+    let answered = Arc::new(Mutex::new(None));
+    let answered_ = answered.clone();
+    let plugin: TauriPlugin<MockRuntime> = Builder::new("busy")
+      .invoke_handler(move |_| {
+        started_tx.send(()).unwrap();
+        *answered_.lock().unwrap() = answer
+          .lock()
+          .unwrap()
+          .recv_timeout(Duration::from_secs(5))
+          .ok();
+        true
+      })
+      .on_navigation(|_, url| url.scheme() != "https")
+      .build();
+    app.handle().plugin(plugin).unwrap();
+
+    let manager = app.manager_owned();
+    let webview = window.as_ref().clone();
+    let command = std::thread::spawn(move || {
+      let invoke = Invoke {
+        message: InvokeMessage::new(
+          webview.clone(),
+          manager.state(),
+          "wait".into(),
+          InvokeBody::default(),
+          Default::default(),
+        ),
+        resolver: InvokeResolver::new(
+          webview,
+          Arc::new(Mutex::new(None)),
+          "wait".into(),
+          CallbackFn(0),
+          CallbackFn(1),
+        ),
+        acl: None,
+      };
+      manager.run_plugin_invoke_handler("busy", invoke)
+    });
+    started.recv().unwrap();
+    let allowed =
+      ["tauri://localhost", "https://tauri.app"].map(|url| on_navigation(&url.parse().unwrap()));
+    let _ = answer_tx.send(allowed);
+
+    assert!(command.join().unwrap());
+    assert_eq!(
+      *answered.lock().unwrap(),
+      Some([true, false]),
+      "the navigation handler waited for the plugin command"
+    );
+  }
 }
